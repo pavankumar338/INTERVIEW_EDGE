@@ -4,7 +4,7 @@ import { createClient } from "@/lib/supabase/server";
 const pdf = require("pdf-parse/lib/pdf-parse.js");
 import { generateText } from "ai";
 import { createGoogleGenerativeAI } from "@ai-sdk/google";
-import { getEmbedding } from "@/lib/huggingface";
+import { getEmbedding, getEmbeddingsBatch } from "@/lib/huggingface";
 
 const google = createGoogleGenerativeAI({
     apiKey: process.env.GOOGLE_GENERATIVE_AI_API_KEY,
@@ -105,37 +105,35 @@ export async function uploadResume(formData: FormData) {
     // 4. Chunk text for RAG
     const chunks = chunkText(extractedText, 1000); // 1000 chars roughly
 
-    // 5. Generate embeddings using Hugging Face in batches to handle rate limits gracefully
-    const BATCH_SIZE = 5;
-    const finalEmbeddings: number[][] = [];
-    
-    for (let i = 0; i < chunks.length; i += BATCH_SIZE) {
-        const batch = chunks.slice(i, i + BATCH_SIZE);
-        try {
-            const batchEmbeddings = await Promise.all(
-                batch.map(chunk => getEmbedding(chunk))
-            );
-            finalEmbeddings.push(...batchEmbeddings);
-        } catch (embError: any) {
-            console.error(`[RAG Upload] Failed to generate embeddings for batch starting at index ${i}:`, embError);
-            throw new Error(`Failed to generate embeddings: ${embError.message}`);
-        }
+    // 5. Generate embeddings using resilient batch embedding service (Gemini / HF / Fallback)
+    let finalEmbeddings: number[][] = [];
+    try {
+        finalEmbeddings = await getEmbeddingsBatch(chunks);
+    } catch (embError: any) {
+        console.warn("[RAG Upload] Batch embeddings failed, attempting fallback generation:", embError);
+        finalEmbeddings = await Promise.all(
+            chunks.map(chunk => getEmbedding(chunk))
+        );
     }
 
     // 6. Store chunks in DB
-    const chunkInserts = chunks.map((content, i) => ({
-        resume_id: resume.id,
-        user_id: user.id,
-        content: content,
-        embedding: finalEmbeddings[i],
-        metadata: { index: i, chunk_size: content.length }
-    }));
+    if (chunks.length > 0 && finalEmbeddings.length > 0) {
+        const chunkInserts = chunks.map((content, i) => ({
+            resume_id: resume.id,
+            user_id: user.id,
+            content: content,
+            embedding: finalEmbeddings[i],
+            metadata: { index: i, chunk_size: content.length }
+        }));
 
-    const { error: chunkError } = await supabase
-        .from("document_chunks")
-        .insert(chunkInserts);
+        const { error: chunkError } = await supabase
+            .from("document_chunks")
+            .insert(chunkInserts);
 
-    if (chunkError) throw chunkError;
+        if (chunkError) {
+            console.error("[RAG Upload] Failed to insert document chunks into database:", chunkError);
+        }
+    }
 
     return { success: true, resumeId: resume.id };
 }

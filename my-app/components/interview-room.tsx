@@ -3,7 +3,7 @@
 import { useVapi } from "@/hooks/use-vapi";
 import { Orb } from "./orb";
 import { motion, AnimatePresence } from "framer-motion";
-import { Mic, PhoneOff, Play, Info, ArrowRight, Video, Camera, Brain, Timer, Download, RotateCcw, FileVideo } from "lucide-react";
+import { Mic, PhoneOff, Play, Info, ArrowRight, Video, Camera, Brain, Timer, Download, RotateCcw, FileVideo, Loader2, AlertCircle } from "lucide-react";
 import { cn } from "@/lib/utils";
 import Link from "next/link";
 import { useState, useEffect, useRef, useCallback, useMemo } from "react";
@@ -16,89 +16,122 @@ export function InterviewRoom({
     role = "Candidate",
     industry = "General",
     experience = "Fresher",
+    activeResume,
     onComplete,
 }: {
     isLoggedIn?: boolean;
     role?: string;
     industry?: string;
     experience?: string;
+    activeResume?: any;
     onComplete?: () => void;
 }) {
-    const { isCalling, callStatus, toggleCall, messages } = useVapi();
+    const { isCalling, callStatus, statusMessage, errorMessage, setErrorMessage, toggleCall, messages } = useVapi();
     const [sessionId, setSessionId] = useState<string | null>(null);
     const [isSaving, setIsSaving] = useState(false);
+    const [isStarting, setIsStarting] = useState(false);
+    const [cachedResume, setCachedResume] = useState<any>(activeResume || null);
     const [stream, setStream] = useState<MediaStream | null>(null);
     const isSavingRef = useRef(false);
+    const messagesRef = useRef(messages);
+    messagesRef.current = messages;
     const videoRef = useRef<HTMLVideoElement>(null);
     const mediaRecorderRef = useRef<MediaRecorder | null>(null);
     const chunksRef = useRef<Blob[]>([]);
     const [recordingUrl, setRecordingUrl] = useState<string | null>(null);
+    const [sessionCompleted, setSessionCompleted] = useState(false);
+    const [showVideoReview, setShowVideoReview] = useState(false);
+
+    // Sync activeResume from props or prefetch in background if not provided
+    useEffect(() => {
+        if (activeResume) {
+            setCachedResume(activeResume);
+        } else if (isLoggedIn && !cachedResume) {
+            getLatestResume()
+                .then((res) => {
+                    if (res) setCachedResume(res);
+                })
+                .catch((err) => console.error("Resume preload failed:", err));
+        }
+    }, [activeResume, isLoggedIn, cachedResume]);
+
+    const isConnecting = isStarting || callStatus === "loading";
 
     const hasKeys = useMemo(() => {
         return !!process.env.NEXT_PUBLIC_VAPI_PUBLIC_KEY && !!process.env.NEXT_PUBLIC_VAPI_ASSISTANT_ID;
     }, []);
 
     const handleToggleCall = useCallback(async () => {
+        if (isConnecting || isSaving) return;
+
         if (!isCalling) {
-            const config = getRoleConfig(role);
+            setIsStarting(true);
+            if (setErrorMessage) setErrorMessage(null);
 
-            // Fetch latest resume
-            let resumeContext = "";
             try {
-                const resume = await getLatestResume();
-                if (resume && resume.extracted_text) {
-                    resumeContext = "\n\nCandidate's background (from resume):\n" + resume.extracted_text.substring(0, 3000);
+                const config = getRoleConfig(role);
+
+                // Use preloaded/cached resume immediately without blocking on a network fetch
+                const resumeToUse = activeResume || cachedResume;
+                let resumeContext = "";
+                if (resumeToUse && resumeToUse.extracted_text) {
+                    resumeContext = "\n\nCandidate's background (from resume):\n" + resumeToUse.extracted_text.substring(0, 3000);
                 }
-            } catch (err) {
-                console.error("Resume fetch failed:", err);
+
+                const overrides = {
+                    variableValues: {
+                        role,
+                        industry,
+                        experience,
+                        focusAreas: config.focusAreas.join(", "),
+                        questions: config.questions.map((q, i) => `${i + 1}. ${q}`).join("\n"),
+                        systemPrompt: `
+                            ${config.systemPrompt}
+                            
+                            CRITICAL INSTRUCTIONS:
+                            1. CANDIDATE EXPERIENCE LEVEL: ${experience}
+                               - If "Fresher": Focus heavily on core fundamentals, problem-solving potential, basic concepts, and academic/personal projects. Keep the difficulty moderate and encouraging.
+                               - If "Experienced": Go deep into system design, architecture, edge cases, real-world constraints, and complex scenarios. Expect production-level answers.
+                            2. RESUME CONTEXT: ${resumeContext || "No resume provided."}
+                            3. START with a personalized greeting and mention something specific from their resume (if available).
+                            4. ROLE-SPECIFIC QUESTIONS:
+                            ${config.questions.map((q, i) => `${i + 1}. ${q}`).join("\n")}
+                            
+                            INTERVIEW FLOW:
+                            - MANDATORY: Ask questions tailored to the candidate's resume and experience level.
+                            - MANDATORY: Ask the 'ROLE-SPECIFIC QUESTIONS' adjusting the depth based on whether they are a Fresher or Experienced.
+                            - Be an active listener and probe correctly based on their level.
+                        `,
+                    },
+                    firstMessage: `Hello! I'm your AI interviewer for the ${role} position. I see you are applying as a ${experience}. I've had a chance to look over your background. Are you ready to begin?`,
+                };
+
+                await toggleCall(overrides);
+            } catch (err: any) {
+                console.error("Failed to start call:", err);
+                if (setErrorMessage) {
+                    setErrorMessage(err?.message || "Could not start interview call. Please check your network and microphone permissions.");
+                }
+            } finally {
+                setIsStarting(false);
             }
-
-            const overrides = {
-                variableValues: {
-                    role,
-                    industry,
-                    experience,
-                    focusAreas: config.focusAreas.join(", "),
-                    questions: config.questions.map((q, i) => `${i + 1}. ${q}`).join("\n"),
-                    systemPrompt: `
-                        ${config.systemPrompt}
-                        
-                        CRITICAL INSTRUCTIONS:
-                        1. CANDIDATE EXPERIENCE LEVEL: ${experience}
-                           - If "Fresher": Focus heavily on core fundamentals, problem-solving potential, basic concepts, and academic/personal projects. Keep the difficulty moderate and encouraging.
-                           - If "Experienced": Go deep into system design, architecture, edge cases, real-world constraints, and complex scenarios. Expect production-level answers.
-                        2. RESUME CONTEXT: ${resumeContext || "No resume provided."}
-                        3. START with a personalized greeting and mention something specific from their resume (if available).
-                        4. ROLE-SPECIFIC QUESTIONS:
-                        ${config.questions.map((q, i) => `${i + 1}. ${q}`).join("\n")}
-                        
-                        INTERVIEW FLOW:
-                        - MANDATORY: Ask questions tailored to the candidate's resume and experience level.
-                        - MANDATORY: Ask the 'ROLE-SPECIFIC QUESTIONS' adjusting the depth based on whether they are a Fresher or Experienced.
-                        - Be an active listener and probe correctly based on their level.
-                    `,
-                },
-                firstMessage: `Hello! I'm your AI interviewer for the ${role} position. I see you are applying as a ${experience}. I've had a chance to look over your background. Are you ready to begin?`,
-            };
-
-            await toggleCall(overrides);
         } else {
             await toggleCall();
         }
-    }, [isCalling, role, industry, experience, toggleCall]);
+    }, [isCalling, isConnecting, isSaving, role, industry, experience, activeResume, cachedResume, toggleCall, setErrorMessage]);
 
     useEffect(() => {
         if (isCalling && isLoggedIn && !sessionId) {
             (async () => {
                 try {
-                    const session = await startInterviewSession(role, industry);
+                    const session = await startInterviewSession(role, industry, experience);
                     setSessionId(session.id);
                 } catch (error) {
                     console.error("Failed to start session:", error);
                 }
             })();
         }
-    }, [isCalling, isLoggedIn, role, industry, sessionId]);
+    }, [isCalling, isLoggedIn, role, industry, experience, sessionId]);
 
     // Video Stream & Recording Logic
     useEffect(() => {
@@ -146,47 +179,51 @@ export function InterviewRoom({
         }
     }, [stream, isCalling]);
 
-    const [sessionCompleted, setSessionCompleted] = useState(false);
-
     // End session in DB when call stops
     useEffect(() => {
         if (!isCalling && sessionId && !isSavingRef.current) {
             (async () => {
                 isSavingRef.current = true;
+                setIsSaving(true);
                 try {
-                    // small delay to catch late transcripts
-                    await new Promise((r) => setTimeout(r, 1000));
+                    // small delay to catch late transcripts from audio stream
+                    await new Promise((r) => setTimeout(r, 1200));
 
                     if (mediaRecorderRef.current && mediaRecorderRef.current.state !== "inactive") {
                         mediaRecorderRef.current.stop();
                     }
 
-                    const formattedMessages = messages
-                        .filter((m) => m.type === "transcript" && m.transcriptType === "final")
+                    // Use latest messages from messagesRef to avoid stale closures
+                    const latestMessages = messagesRef.current;
+                    const transcriptMessages = latestMessages.filter((m) => m && m.type === "transcript");
+
+                    // Prefer final transcripts to prevent duplicate phrase fragments while storing answers in DB
+                    const finalTranscripts = transcriptMessages.filter((m) => m.transcriptType === "final");
+                    const usableTranscripts = finalTranscripts.length > 0 ? finalTranscripts : transcriptMessages;
+
+                    const formattedMessages = usableTranscripts
                         .map((m) => ({
-                            role: m.role,
-                            content: m.transcript,
-                        }));
+                            role: (m.role === "bot" || m.role === "assistant") ? "assistant" : "user",
+                            content: (m.transcript || m.message || "").trim(),
+                        }))
+                        .filter((m) => m.content.length > 0);
 
                     if (formattedMessages.length > 0) {
-                        setIsSaving(true);
-                        await endInterviewSession(sessionId, formattedMessages);
-                        setSessionId(null);
-                        setSessionCompleted(true);
-                        setIsSaving(false);
-                    } else if (sessionId) {
-                        await endInterviewSession(sessionId, [{ role: "assistant", content: "No conversation recorded." }]);
-                        setSessionId(null);
-                        setSessionCompleted(true);
+                        await endInterviewSession(sessionId, formattedMessages, experience);
+                    } else {
+                        await endInterviewSession(sessionId, [{ role: "assistant", content: "No conversation recorded." }], experience);
                     }
+                    setSessionId(null);
+                    setSessionCompleted(true);
                 } catch (error) {
                     console.error("Failed to end session:", error);
                 } finally {
+                    setIsSaving(false);
                     isSavingRef.current = false;
                 }
             })();
         }
-    }, [isCalling, sessionId, messages]);
+    }, [isCalling, sessionId, experience]);
 
     return (
         <div className="flex flex-col items-center justify-between min-h-[650px] w-full max-w-5xl mx-auto p-6 md:p-12 rounded-[40px] bg-white/50 dark:bg-zinc-900/50 border border-border backdrop-blur-2xl shadow-2xl relative overflow-hidden transition-all duration-700">
@@ -229,7 +266,13 @@ export function InterviewRoom({
                                         <Brain className="w-6 h-6" />
                                     </div>
                                     <h2 className="text-3xl font-bold tracking-tight text-foreground">
-                                        {isSaving ? "Evaluating Performance..." : isCalling ? "Interview in Progress" : "Virtual Interviewer"}
+                                        {isSaving
+                                            ? "Evaluating Performance..."
+                                            : isConnecting
+                                                ? "Connecting to Interviewer..."
+                                                : isCalling
+                                                    ? "Interview in Progress"
+                                                    : "Virtual Interviewer"}
                                     </h2>
                                 </div>
                                 {isCalling && !isSaving && (
@@ -240,10 +283,22 @@ export function InterviewRoom({
                                         </div>
                                     </div>
                                 )}
-                                {!isCalling && !isSaving && (
+                                {!isCalling && !isSaving && !isConnecting && (
                                     <p className="text-muted-foreground text-lg max-w-xl mx-auto">
                                         Prepare your mindset and click Start Interview to begin.
                                     </p>
+                                )}
+                                {isConnecting && (
+                                    <div className="flex items-center justify-center gap-2 text-blue-500 font-medium text-base animate-pulse">
+                                        <Loader2 className="w-4 h-4 animate-spin shrink-0" />
+                                        <span>{statusMessage || "Setting up audio connection... Please allow microphone access if prompted."}</span>
+                                    </div>
+                                )}
+                                {errorMessage && !isCalling && !isConnecting && (
+                                    <div className="flex items-center justify-center gap-2 text-sm text-red-500 bg-red-500/10 border border-red-500/20 px-4 py-2.5 rounded-xl max-w-lg mx-auto">
+                                        <AlertCircle className="w-4 h-4 shrink-0" />
+                                        <span>{errorMessage}</span>
+                                    </div>
                                 )}
                             </motion.div>
                         ) : (
@@ -304,76 +359,135 @@ export function InterviewRoom({
                 {/* Controls Area */}
                 <div className="flex flex-col items-center gap-8 mt-12 w-full max-w-3xl">
                     <AnimatePresence>
-                        {recordingUrl && !isCalling && (
+                        {isSaving && (
                             <motion.div
-                                initial={{ opacity: 0, scale: 0.9 }}
-                                animate={{ opacity: 1, scale: 1 }}
-                                className="w-full flex flex-col items-center gap-6 p-8 rounded-[32px] bg-blue-500/5 border border-blue-500/10 mb-8"
+                                initial={{ opacity: 0, y: 15 }}
+                                animate={{ opacity: 1, y: 0 }}
+                                exit={{ opacity: 0, scale: 0.95 }}
+                                className="w-full flex flex-col items-center gap-4 p-8 rounded-[32px] bg-blue-500/10 border border-blue-500/20 text-center"
                             >
-                                <div className="flex items-center gap-3 mb-2">
-                                    <FileVideo className="w-6 h-6 text-blue-500" />
-                                    <h3 className="text-xl font-bold">Review Your Session</h3>
+                                <div className="w-12 h-12 rounded-2xl bg-blue-500/20 flex items-center justify-center text-blue-500 animate-spin">
+                                    <Brain className="w-6 h-6" />
                                 </div>
-                                <video
-                                    src={recordingUrl}
-                                    controls
-                                    className="w-full aspect-video rounded-2xl border border-border bg-black shadow-2xl"
-                                />
+                                <div className="space-y-1">
+                                    <h3 className="text-xl font-bold">Analyzing Your Performance...</h3>
+                                    <p className="text-sm text-muted-foreground max-w-md mx-auto">
+                                        Evaluating technical depth, problem-solving, articulation, and question-by-question responses using Gemini AI.
+                                    </p>
+                                </div>
+                            </motion.div>
+                        )}
+
+                        {sessionCompleted && !isSaving && (
+                            <motion.div
+                                initial={{ opacity: 0, scale: 0.95 }}
+                                animate={{ opacity: 1, scale: 1 }}
+                                className="w-full flex flex-col items-center gap-6 p-8 rounded-[32px] bg-emerald-500/5 border border-emerald-500/20 shadow-2xl"
+                            >
+                                <div className="flex items-center gap-3">
+                                    <div className="p-3 rounded-2xl bg-emerald-500/20 text-emerald-500">
+                                        <Brain className="w-6 h-6" />
+                                    </div>
+                                    <div className="text-left">
+                                        <h3 className="text-xl font-bold">Interview Completed & Evaluated</h3>
+                                        <p className="text-xs text-muted-foreground">Your performance report with score breakdown and feedback is ready.</p>
+                                    </div>
+                                </div>
+
                                 <div className="flex flex-col sm:flex-row gap-4 w-full">
-                                    <a
-                                        href={recordingUrl}
-                                        download={`interview-session-${new Date().getTime()}.webm`}
-                                        className="flex-1 flex items-center justify-center gap-2 px-6 py-4 rounded-2xl bg-secondary text-foreground font-bold border border-border hover:bg-secondary/80 transition-all shadow-sm"
+                                    <button
+                                        onClick={() => onComplete?.()}
+                                        className="flex-1 flex items-center justify-center gap-2 px-8 py-4 rounded-2xl bg-blue-600 hover:bg-blue-500 text-white font-bold text-base transition-all shadow-xl shadow-blue-600/30 hover:scale-[1.02]"
                                     >
-                                        <Download className="w-5 h-5" /> Download Recording
-                                    </a>
-                                    {sessionCompleted && (
+                                        View Full Performance Report <ArrowRight className="w-5 h-5" />
+                                    </button>
+
+                                    {recordingUrl && (
                                         <button
-                                            onClick={() => onComplete?.()}
-                                            className="flex-1 flex items-center justify-center gap-2 px-6 py-4 rounded-2xl bg-blue-600 text-white font-bold hover:bg-blue-700 transition-all shadow-lg shadow-blue-600/20"
+                                            onClick={() => setShowVideoReview(!showVideoReview)}
+                                            className="flex items-center justify-center gap-2 px-6 py-4 rounded-2xl bg-secondary hover:bg-secondary/80 text-foreground font-bold border border-border transition-all"
                                         >
-                                            View Performance Report <ArrowRight className="w-5 h-5" />
+                                            <FileVideo className="w-5 h-5 text-blue-500" />
+                                            {showVideoReview ? "Hide Recording" : "Review Video"}
                                         </button>
                                     )}
+
                                     <button
-                                        onClick={() => setRecordingUrl(null)}
-                                        className="px-6 py-4 rounded-2xl bg-secondary hover:bg-secondary/80 text-foreground font-bold border border-border transition-all"
+                                        onClick={() => {
+                                            setSessionCompleted(false);
+                                            setRecordingUrl(null);
+                                            setShowVideoReview(false);
+                                        }}
+                                        className="flex items-center justify-center gap-2 px-6 py-4 rounded-2xl bg-secondary hover:bg-secondary/80 text-muted-foreground hover:text-foreground font-medium border border-border transition-all"
                                     >
-                                        <RotateCcw className="w-5 h-5" />
+                                        <RotateCcw className="w-4 h-4" /> Practice Again
                                     </button>
                                 </div>
+
+                                {showVideoReview && recordingUrl && (
+                                    <motion.div
+                                        initial={{ opacity: 0, height: 0 }}
+                                        animate={{ opacity: 1, height: "auto" }}
+                                        className="w-full space-y-4 pt-4 border-t border-border"
+                                    >
+                                        <video
+                                            src={recordingUrl}
+                                            controls
+                                            className="w-full aspect-video rounded-2xl border border-border bg-black shadow-xl"
+                                        />
+                                        <a
+                                            href={recordingUrl}
+                                            download={`interview-session-${new Date().getTime()}.webm`}
+                                            className="inline-flex items-center justify-center gap-2 px-6 py-3 rounded-xl bg-secondary text-foreground text-sm font-bold border border-border hover:bg-secondary/80 transition-all"
+                                        >
+                                            <Download className="w-4 h-4" /> Download Recording Video
+                                        </a>
+                                    </motion.div>
+                                )}
                             </motion.div>
                         )}
                     </AnimatePresence>
 
-                    <div className="relative">
-                        <motion.button
-                            whileHover={{ scale: 1.05 }}
-                            whileTap={{ scale: 0.95 }}
-                            onClick={handleToggleCall}
-                            className={cn(
-                                "group relative flex items-center gap-4 px-8 py-4 rounded-full transition-all duration-500 font-bold text-lg overflow-hidden",
-                                isSaving
-                                    ? "bg-muted cursor-not-allowed opacity-50 text-muted-foreground"
-                                    : isCalling
-                                        ? "bg-red-500/10 border-2 border-red-500/50 hover:bg-red-500/20 text-red-600 dark:text-red-400"
-                                        : "bg-blue-600 hover:bg-blue-500 text-white shadow-[0_0_40px_rgba(37,99,235,0.4)]"
-                            )}
-                            disabled={isSaving}
-                        >
-                            <span className="relative z-10 flex items-center gap-3">
-                                {isCalling ? <PhoneOff className="w-6 h-6" /> : <Mic className="w-6 h-6" />}
-                                {isCalling ? "End Interview" : "Start Interview"}
-                            </span>
-                            {!isCalling && (
-                                <span className="absolute inset-0 bg-gradient-to-r from-blue-600 to-indigo-600 opacity-0 group-hover:opacity-100 transition-opacity duration-300" />
-                            )}
-                        </motion.button>
+                    {!sessionCompleted && !isSaving && (
+                        <div className="relative">
+                            <motion.button
+                                whileHover={!isConnecting ? { scale: 1.05 } : {}}
+                                whileTap={!isConnecting ? { scale: 0.95 } : {}}
+                                onClick={handleToggleCall}
+                                className={cn(
+                                    "group relative flex items-center gap-4 px-8 py-4 rounded-full transition-all duration-500 font-bold text-lg overflow-hidden",
+                                    isConnecting
+                                        ? "bg-blue-600/80 cursor-wait text-white shadow-[0_0_30px_rgba(37,99,235,0.3)]"
+                                        : isCalling
+                                            ? "bg-red-500/10 border-2 border-red-500/50 hover:bg-red-500/20 text-red-600 dark:text-red-400"
+                                            : "bg-blue-600 hover:bg-blue-500 text-white shadow-[0_0_40px_rgba(37,99,235,0.4)]"
+                                )}
+                                disabled={isSaving || isConnecting}
+                            >
+                                <span className="relative z-10 flex items-center gap-3">
+                                    {isConnecting ? (
+                                        <Loader2 className="w-6 h-6 animate-spin shrink-0" />
+                                    ) : isCalling ? (
+                                        <PhoneOff className="w-6 h-6" />
+                                    ) : (
+                                        <Mic className="w-6 h-6" />
+                                    )}
+                                    {isConnecting
+                                        ? (statusMessage || "Connecting...")
+                                        : isCalling
+                                            ? "End Interview"
+                                            : "Start Interview"}
+                                </span>
+                                {!isCalling && !isConnecting && (
+                                    <span className="absolute inset-0 bg-gradient-to-r from-blue-600 to-indigo-600 opacity-0 group-hover:opacity-100 transition-opacity duration-300" />
+                                )}
+                            </motion.button>
 
-                        {!isCalling && !isSaving && (
-                            <div className="absolute -inset-4 rounded-full border border-blue-500/20 animate-ping -z-10" />
-                        )}
-                    </div>
+                            {!isCalling && !isSaving && !isConnecting && (
+                                <div className="absolute -inset-4 rounded-full border border-blue-500/20 animate-ping -z-10" />
+                            )}
+                        </div>
+                    )}
 
                     {!isCalling && (
                         <motion.div initial={{ opacity: 0, y: 20 }} animate={{ opacity: 1, y: 0 }} className="grid grid-cols-1 md:grid-cols-3 gap-6 w-full pt-8 border-t border-border/50">

@@ -26,7 +26,13 @@ import {
     Globe,
     Smartphone,
     Layers,
-    Briefcase
+    Briefcase,
+    Search,
+    Filter,
+    Award,
+    TrendingUp,
+    Sparkles,
+    BarChart3
 } from "lucide-react";
 import Link from "next/link";
 import { ThemeToggle } from "@/components/theme-toggle";
@@ -39,6 +45,7 @@ import { getSessionHistory } from "@/lib/actions/interview";
 import { ResumeUpload } from "@/components/resume-upload";
 import { getLatestResume } from "@/lib/actions/resume";
 import { ResumeAnalysis } from "@/components/resume-analysis";
+import { SessionReport } from "@/components/session-report";
 import { Lightbulb as LightbulbIcon } from "lucide-react";
 
 
@@ -480,6 +487,8 @@ export default function DashboardPage() {
     >('overview');
     const [history, setHistory] = useState<any[]>([]);
     const [selectedHistorySession, setSelectedHistorySession] = useState<any | null>(null);
+    const [historyFilter, setHistoryFilter] = useState<'all' | 'interview' | 'assessment'>('all');
+    const [historySearch, setHistorySearch] = useState('');
     const [resume, setResume] = useState<any>(null);
     const supabase = createClient();
 
@@ -819,6 +828,7 @@ export default function DashboardPage() {
                                             role={selectedRole || "Candidate"}
                                             industry={currentInterest?.label || "General"}
                                             experience={selectedExperience || "Fresher"}
+                                            activeResume={resume}
                                             onComplete={handleInterviewComplete}
                                         />
                                     </motion.div>
@@ -896,101 +906,15 @@ export default function DashboardPage() {
                                                         exit={{ opacity: 0, height: 0 }}
                                                         className="overflow-hidden"
                                                     >
-                                                        <div className="p-8 rounded-3xl bg-secondary/30 border border-border space-y-8">
-                                                            {session.feedback ? (
-                                                                <>
-                                                                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-                                                                        {[
-                                                                            { label: "Clarity", key: "clarity" },
-                                                                            { label: "Structure", key: "structure" },
-                                                                            { label: "Relevance", key: "relevance" },
-                                                                            { label: "Correctness", key: "correctness" },
-                                                                        ].map((item) => {
-                                                                            // Support both nested and flat structures
-                                                                            const val = session.feedback?.feedback?.[item.key] || session.feedback?.[item.key] || "N/A";
-                                                                            return (
-                                                                                <div key={item.label} className="p-4 rounded-xl bg-card border border-border">
-                                                                                    <p className="text-[10px] font-bold text-muted-foreground uppercase tracking-widest mb-1">{item.label}</p>
-                                                                                    <p className="text-sm font-medium">{val}</p>
-                                                                                </div>
-                                                                            );
-                                                                        })}
-                                                                    </div>
-
-                                                                    <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-                                                                        <div className="space-y-3">
-                                                                            <h4 className="text-sm font-bold text-red-500 flex items-center gap-2">
-                                                                                <AlertCircle className="w-4 h-4" /> Weak Areas
-                                                                            </h4>
-                                                                            <ul className="space-y-1">
-                                                                                {(session.feedback?.weak_areas || []).map((area: string, i: number) => (
-                                                                                    <li key={i} className="text-xs text-muted-foreground">• {area}</li>
-                                                                                ))}
-                                                                                {(!session.feedback?.weak_areas || session.feedback.weak_areas.length === 0) && (
-                                                                                    <li className="text-xs text-muted-foreground italic">No weak areas identified. Good job!</li>
-                                                                                )}
-                                                                            </ul>
-                                                                        </div>
-                                                                        <div className="space-y-3">
-                                                                            <h4 className="text-sm font-bold text-green-500 flex items-center gap-2">
-                                                                                <CheckCircle2 className="w-4 h-4" /> Recommendations
-                                                                            </h4>
-                                                                            <ul className="space-y-1">
-                                                                                {(session.feedback?.recommendations || []).map((rec: string, i: number) => (
-                                                                                    <li key={i} className="text-xs text-muted-foreground">• {rec}</li>
-                                                                                ))}
-                                                                                {(!session.feedback?.recommendations || session.feedback.recommendations.length === 0) && (
-                                                                                    <li className="text-xs text-muted-foreground italic">No specific recommendations yet.</li>
-                                                                                )}
-                                                                            </ul>
-                                                                        </div>
-                                                                    </div>
-
-                                                                    <div className="p-4 rounded-xl bg-blue-500/5 border border-blue-500/10">
-                                                                        <p className="text-xs font-bold text-blue-500 uppercase tracking-widest mb-1">Session Summary</p>
-                                                                        <p className="text-sm text-muted-foreground italic leading-relaxed">
-                                                                            "{session.feedback?.summary || session.feedback?.feedbackSummary || "No summary available for this session."}"
-                                                                        </p>
-                                                                    </div>
-
-                                                                    {session.feedback.qa_analysis && session.feedback.qa_analysis.length > 0 && (
-                                                                        <div className="space-y-4 pt-4 border-t border-border">
-                                                                            <h4 className="flex items-center gap-2 text-lg font-bold">
-                                                                                <MessageSquare className="w-5 h-5 text-blue-500" />
-                                                                                Q&A Analysis
-                                                                            </h4>
-                                                                            <div className="space-y-4">
-                                                                                {session.feedback.qa_analysis.map((qa: any, idx: number) => (
-                                                                                    <div key={idx} className="p-5 rounded-2xl bg-card border border-border space-y-3">
-                                                                                        <div className="space-y-1">
-                                                                                            <span className="text-[10px] font-bold text-blue-500 uppercase tracking-widest">Question {idx + 1}</span>
-                                                                                            <p className="text-sm font-semibold text-foreground">{qa.question}</p>
-                                                                                        </div>
-                                                                                        <div className="space-y-1">
-                                                                                            <span className="text-[10px] font-bold text-muted-foreground uppercase tracking-widest">Your Answer</span>
-                                                                                            <p className="text-sm text-muted-foreground bg-secondary/30 p-3 rounded-xl border border-border/50">{qa.answer || "No response recorded."}</p>
-                                                                                        </div>
-                                                                                        <div className="grid grid-cols-1 md:grid-cols-2 gap-4 pt-2">
-                                                                                            <div className="space-y-1">
-                                                                                                <span className="text-[10px] font-bold text-emerald-500 uppercase tracking-widest flex items-center gap-1"><CheckCircle2 className="w-3 h-3" /> Feedback</span>
-                                                                                                <p className="text-xs text-muted-foreground leading-relaxed">{qa.feedback}</p>
-                                                                                            </div>
-                                                                                            <div className="space-y-1">
-                                                                                                <span className="text-[10px] font-bold text-orange-500 uppercase tracking-widest flex items-center gap-1"><Zap className="w-3 h-3" /> How to Improve</span>
-                                                                                                <p className="text-xs text-muted-foreground leading-relaxed">{qa.improvement}</p>
-                                                                                            </div>
-                                                                                        </div>
-                                                                                    </div>
-                                                                                ))}
-                                                                            </div>
-                                                                        </div>
-                                                                    )}
-                                                                </>
-                                                            ) : (
-                                                                <div className="text-center py-4">
-                                                                    <p className="text-sm text-muted-foreground">Feedback for this session is not available or the session is still ongoing.</p>
-                                                                </div>
-                                                            )}
+                                                        <div className="p-4 sm:p-8 rounded-3xl bg-secondary/20 border border-border shadow-inner">
+                                                            <SessionReport
+                                                                session={session}
+                                                                onClose={() => setSelectedHistorySession(null)}
+                                                                onNavigateToStudyPath={(targetRole, targetTopics) => {
+                                                                    setView('study-path');
+                                                                    window.scrollTo({ top: 0, behavior: 'smooth' });
+                                                                }}
+                                                            />
                                                         </div>
                                                     </motion.div>
                                                 )}

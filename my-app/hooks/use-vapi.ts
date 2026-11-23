@@ -16,6 +16,9 @@ export const useVapi = () => {
 
   const [isCalling, setIsCalling] = useState(false);
   const [callStatus, setCallStatus] = useState<CallStatus>("inactive");
+  const [loadingStage, setLoadingStage] = useState<string | null>(null);
+  const [statusMessage, setStatusMessage] = useState<string | null>(null);
+  const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [messages, setMessages] = useState<any[]>([]);
   const vapiRef = useRef<Vapi | null>(null);
 
@@ -28,16 +31,44 @@ export const useVapi = () => {
     const vapi = new Vapi(vapiPublicKey);
     vapiRef.current = vapi;
 
+    const getFriendlyStageMessage = (stage: string) => {
+      switch (stage) {
+        case "web-call-creation":
+          return "Creating interview session...";
+        case "daily-call-object-creation":
+          return "Initializing voice room...";
+        case "daily-join":
+          return "Connecting voice channel...";
+        case "audio-processing-setup":
+          return "Setting up audio...";
+        default:
+          return "Connecting to AI interviewer...";
+      }
+    };
+
+    const onCallStartProgress = (progress: any) => {
+      console.log("Vapi call-start-progress:", progress);
+      if (progress?.stage) {
+        setLoadingStage(progress.stage);
+        setStatusMessage(getFriendlyStageMessage(progress.stage));
+      }
+    };
+
     const onCallStart = () => {
       console.log("Vapi call started");
       setCallStatus("active");
       setIsCalling(true);
+      setLoadingStage(null);
+      setStatusMessage(null);
+      setErrorMessage(null);
     };
 
     const onCallEnd = () => {
       console.log("Vapi call ended");
       setCallStatus("inactive");
       setIsCalling(false);
+      setLoadingStage(null);
+      setStatusMessage(null);
     };
 
     const onMessage = (message: any) => {
@@ -55,6 +86,8 @@ export const useVapi = () => {
         console.log("Vapi meeting ended normally (ejected).");
         setCallStatus("inactive");
         setIsCalling(false);
+        setLoadingStage(null);
+        setStatusMessage(null);
         return;
       }
 
@@ -77,8 +110,12 @@ export const useVapi = () => {
 
       setCallStatus("inactive");
       setIsCalling(false);
+      setLoadingStage(null);
+      setStatusMessage(null);
+      setErrorMessage(typeof message === "string" ? message : "Failed to connect to the interviewer.");
     };
 
+    vapi.on("call-start-progress", onCallStartProgress);
     vapi.on("call-start", onCallStart);
     vapi.on("call-end", onCallEnd);
     vapi.on("message", onMessage);
@@ -97,6 +134,7 @@ export const useVapi = () => {
     return () => {
       // IMPORTANT in React 18 Strict Mode: remove listeners to avoid duplicates
       try {
+        vapi.off("call-start-progress", onCallStartProgress);
         vapi.off("call-start", onCallStart);
         vapi.off("call-end", onCallEnd);
         vapi.off("message", onMessage);
@@ -118,10 +156,13 @@ export const useVapi = () => {
       if (!assistantId) {
         console.error("Assistant ID is missing - check env NEXT_PUBLIC_VAPI_ASSISTANT_ID");
         setCallStatus("inactive");
+        setErrorMessage("Missing Vapi Assistant ID in environment configuration.");
         return;
       }
 
       setCallStatus("loading");
+      setStatusMessage("Connecting to AI interviewer...");
+      setErrorMessage(null);
       console.log("Starting Vapi call with assistant:", assistantId);
 
       // Helpful: detect accidental bad override shapes
@@ -135,10 +176,13 @@ export const useVapi = () => {
       try {
         // vapi.start() is async → await it
         await vapi.start(assistantId, overrides);
-      } catch (err) {
+      } catch (err: any) {
         console.error("startCall() promise rejected:", err);
         setCallStatus("inactive");
         setIsCalling(false);
+        setLoadingStage(null);
+        setStatusMessage(null);
+        setErrorMessage(err?.message || "Failed to establish call connection.");
       }
     },
     [assistantId]
@@ -146,6 +190,10 @@ export const useVapi = () => {
 
   const stopCall = useCallback(() => {
     vapiRef.current?.stop();
+    setCallStatus("inactive");
+    setIsCalling(false);
+    setLoadingStage(null);
+    setStatusMessage(null);
   }, []);
 
   const toggleCall = useCallback(
@@ -159,6 +207,10 @@ export const useVapi = () => {
   return {
     isCalling,
     callStatus,
+    loadingStage,
+    statusMessage,
+    errorMessage,
+    setErrorMessage,
     messages,
     startCall,
     stopCall,

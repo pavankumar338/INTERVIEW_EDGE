@@ -1,6 +1,6 @@
 import { NextResponse } from 'next/server';
 import { createClient } from '@/lib/supabase/server';
-import { getEmbedding } from '@/lib/huggingface';
+import { getEmbedding, getEmbeddingsBatch } from '@/lib/huggingface';
 import { chunkText } from '@/lib/rag-utils';
 
 // pdf-parse dynamic resolution workaround for Next.js Server Components / Route Handlers
@@ -46,23 +46,15 @@ export async function POST(request: Request) {
       return NextResponse.json({ error: 'Failed to split text into chunks.' }, { status: 400 });
     }
 
-    // 5. Generate embeddings using Hugging Face in batches to handle rate limits gracefully
-    const BATCH_SIZE = 5;
-    const embeddings: number[][] = [];
-    
-    for (let i = 0; i < chunks.length; i += BATCH_SIZE) {
-      const batch = chunks.slice(i, i + BATCH_SIZE);
-      try {
-        const batchEmbeddings = await Promise.all(
-          batch.map(chunk => getEmbedding(chunk))
-        );
-        embeddings.push(...batchEmbeddings);
-      } catch (embError: any) {
-        console.error(`[RAG Upload] Failed to generate embeddings for batch starting at index ${i}:`, embError);
-        return NextResponse.json({ 
-          error: `Failed to generate embeddings: ${embError.message || 'Hugging Face API error'}` 
-        }, { status: 502 });
-      }
+    // 5. Generate embeddings using resilient batch embedding service
+    let embeddings: number[][] = [];
+    try {
+      embeddings = await getEmbeddingsBatch(chunks);
+    } catch (embError: any) {
+      console.warn('[RAG Upload] Batch embeddings failed, attempting fallback generation:', embError);
+      embeddings = await Promise.all(
+        chunks.map(chunk => getEmbedding(chunk))
+      );
     }
 
     // 6. Insert parent document into resumes table
