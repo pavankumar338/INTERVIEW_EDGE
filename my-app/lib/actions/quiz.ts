@@ -1,11 +1,6 @@
 "use server";
 
-import { generateText } from "ai";
-import { createGoogleGenerativeAI } from "@ai-sdk/google";
-
-const google = createGoogleGenerativeAI({
-    apiKey: process.env.GOOGLE_GENERATIVE_AI_API_KEY,
-});
+import { generateTextWithFallback } from "@/lib/gemini";
 
 export async function generateQuizQuestions(role: string, industry: string, company: string, count: number = 5) {
     const prompt = `You are a Senior Technical Recruiter at ${company}. Generate ${count} multiple-choice technical questions tailored for a ${role} position in the ${industry} industry. 
@@ -24,8 +19,7 @@ Output strictly a JSON array of objects with the following structure:
 Do not include markdown tags like \`\`\`json, just output the raw JSON array. Make sure the output is valid JSON.`;
 
     try {
-        const { text } = await generateText({
-            model: google("gemini-2.5-flash"),
+        const { text } = await generateTextWithFallback({
             system: "You are an expert technical interviewer.",
             prompt,
         });

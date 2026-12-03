@@ -1,5 +1,6 @@
-import { GoogleGenerativeAI, SchemaType, Schema } from "@google/generative-ai";
+import { SchemaType, Schema } from "@google/generative-ai";
 import { NextResponse } from "next/server";
+import { generateContentWithFallback } from "@/lib/gemini";
 
 export async function POST(request: Request) {
   try {
@@ -14,8 +15,6 @@ export async function POST(request: Request) {
       return NextResponse.json({ error: "API key is not configured." }, { status: 500 });
     }
 
-    const genAI = new GoogleGenerativeAI(apiKey);
-
     const responseSchema: Schema = {
       type: SchemaType.OBJECT,
       properties: {
@@ -26,14 +25,6 @@ export async function POST(request: Request) {
       },
       required: ["score", "feedback", "timeComplexity", "spaceComplexity"]
     };
-
-    const model = genAI.getGenerativeModel({
-      model: "gemini-1.5-flash",
-      generationConfig: {
-        responseMimeType: "application/json",
-        responseSchema: responseSchema
-      }
-    });
 
     const prompt = `You are an expert technical interviewer evaluating a candidate's code submission for an interview challenge.
     
@@ -56,8 +47,11 @@ Output strictly as JSON in the following format, without any markdown formatting
   "spaceComplexity": "O(1)"
 }`;
 
-    const result = await model.generateContent(prompt);
-    let cleanJson = result.response.text().replace(/```json/gi, '').replace(/```/g, '').trim();
+    const rawText = await generateContentWithFallback(apiKey, prompt, {
+      responseMimeType: "application/json",
+      responseSchema: responseSchema
+    });
+    let cleanJson = rawText.replace(/```json/gi, '').replace(/```/g, '').trim();
 
     const firstBrace = cleanJson.indexOf('{');
     const lastBrace = cleanJson.lastIndexOf('}');

@@ -1,5 +1,6 @@
-import { GoogleGenerativeAI, SchemaType, Schema } from "@google/generative-ai";
+import { SchemaType, Schema } from "@google/generative-ai";
 import { NextResponse } from "next/server";
+import { generateContentWithFallback } from "@/lib/gemini";
 
 export async function POST(request: Request) {
   try {
@@ -19,8 +20,6 @@ export async function POST(request: Request) {
         { status: 500 }
       );
     }
-
-    const genAI = new GoogleGenerativeAI(apiKey);
 
     // Fetch resources using SerpApi
     const serpApiKey = process.env.SERP_API_KEY;
@@ -82,14 +81,6 @@ export async function POST(request: Request) {
       required: ["title", "description", "totalDays", "modules"]
     };
 
-    const model = genAI.getGenerativeModel({
-      model: "gemini-2.5-flash",
-      generationConfig: {
-        responseMimeType: "application/json",
-        responseSchema: responseSchema,
-      }
-    });
-
     const prompt = `You are an expert career mentor and learning architect. 
 Create a comprehensive, intensive ${days}-day study path for a candidate aiming for a ${role} role, focusing on these topics: ${topics}.
 
@@ -108,8 +99,10 @@ INSTRUCTIONS:
 7. Add specific "Interview Tips" within the daily tasks.
 8. The tone should be motivating, supportive, and professional.`;
 
-    const result = await model.generateContent(prompt);
-    const responseText = result.response.text();
+    const responseText = await generateContentWithFallback(apiKey, prompt, {
+      responseMimeType: "application/json",
+      responseSchema: responseSchema,
+    });
 
     return NextResponse.json(JSON.parse(responseText));
 

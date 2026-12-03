@@ -1,5 +1,6 @@
-import { GoogleGenerativeAI, SchemaType, Schema } from "@google/generative-ai";
+import { SchemaType, Schema } from "@google/generative-ai";
 import { NextResponse } from "next/server";
+import { generateContentWithFallback } from "@/lib/gemini";
 
 export async function POST(request: Request) {
   try {
@@ -19,8 +20,6 @@ export async function POST(request: Request) {
         { status: 500 }
       );
     }
-
-    const genAI = new GoogleGenerativeAI(apiKey);
 
     // Fetch context using SerpApi
     const serpApiKey = process.env.SERP_API_KEY;
@@ -94,15 +93,6 @@ export async function POST(request: Request) {
       required: ["rounds"]
     };
 
-    const model = genAI.getGenerativeModel({
-      model: "gemini-2.5-flash",
-      generationConfig: {
-        responseMimeType: "application/json",
-        responseSchema: responseSchema,
-        maxOutputTokens: 20000,
-      }
-    });
-
     const resumeContext = resumeContent ? `\n\n=== CANDIDATE RESUME CONTEXT ===\n${resumeContent}\n================================\n` : "";
 
     const prompt = `You are an expert technical interviewer and career coach. Please generate a customized multi-round technical interview assessment for a ${role} position at ${company} for a candidate with ${experience} of experience.
@@ -119,8 +109,11 @@ CRITICAL INSTRUCTIONS - GENERATE EXACTLY 3 ROUNDS WITH THE FOLLOWING STRUCTURE:
    - DIFFICULTY: Scale the algorithmic difficulty realistically based on the company (${company}) and the candidate's ${experience} of experience.
    - TAILORING: Ensure problems represent the type of logic used at ${company} or in the ${role}.`;
 
-    const result = await model.generateContent(prompt);
-    const responseText = result.response.text();
+    const responseText = await generateContentWithFallback(apiKey, prompt, {
+      responseMimeType: "application/json",
+      responseSchema: responseSchema,
+      maxOutputTokens: 20000,
+    });
 
     // Try parsing the text as JSON, usually it's plain JSON but might have markdown
     let parsedData;

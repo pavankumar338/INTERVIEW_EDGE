@@ -1,15 +1,10 @@
 "use server";
 
-import { generateText, generateObject } from "ai";
-import { createGoogleGenerativeAI } from "@ai-sdk/google";
 import { createClient } from "@/lib/supabase/server";
 import { z } from "zod";
 import { getRecommendedResources, RecommendedResource } from "@/lib/data/recommended-resources";
 import { searchYouTubeVideos } from "@/lib/services/youtube-search";
-
-const google = createGoogleGenerativeAI({
-    apiKey: process.env.GOOGLE_GENERATIVE_AI_API_KEY,
-});
+import { generateTextWithFallback, generateObjectWithFallback } from "@/lib/gemini";
 
 const EvaluationSchema = z.object({
     score: z.number().min(0).max(100).describe("Overall interview performance score from 0 to 100"),
@@ -130,8 +125,7 @@ export async function getNextInterviewQuestion(sessionId: string, userMessage: s
         return endInterviewSession(sessionId, updatedHistory);
     }
 
-    const { text } = await generateText({
-        model: google("gemini-2.5-flash"),
+    const { text } = await generateTextWithFallback({
         system: `You are an expert interviewer for a ${session.role} role in the ${session.industry} industry. 
         Your goal is to conduct a professional interview. 
         Ask one question at a time. 
@@ -236,8 +230,7 @@ export async function endInterviewSession(sessionId: string, finalHistory: any[]
     let evaluation: any;
 
     try {
-        const { object } = await generateObject({
-            model: google("gemini-2.5-flash"),
+        const { object } = await generateObjectWithFallback<z.infer<typeof EvaluationSchema>>({
             schema: EvaluationSchema,
             system: `You are an expert interview evaluator, tech mentor, and senior bar-raiser evaluating a practice interview.
             
@@ -303,8 +296,7 @@ export async function endInterviewSession(sessionId: string, finalHistory: any[]
 
         // Fallback using generateText with structured JSON prompt
         try {
-            const fallbackResult = await generateText({
-                model: google("gemini-2.5-flash"),
+            const fallbackResult = await generateTextWithFallback({
                 system: `You are an interview evaluator for a ${session?.role || "Candidate"} (${experience}). Provide an evaluation in strict JSON format.
                 JSON Schema:
                 {
