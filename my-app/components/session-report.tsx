@@ -159,7 +159,7 @@ export function SessionReport({ session, onClose, onNavigateToStudyPath }: Sessi
                 </div>
             </div>
 
-            {/* 2. Recommended Resources & Video Tutorials (Targeted directly to the analyzed weakness) */}
+            {/* 2. Recommended Resources & Video Tutorials (Targeted directly to the candidate's actual answers) */}
             <div className="p-6 sm:p-8 rounded-[32px] bg-gradient-to-br from-card via-card to-blue-500/5 border border-border space-y-6 shadow-sm">
                 <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-border pb-4">
                     <div>
@@ -172,7 +172,7 @@ export function SessionReport({ session, onClose, onNavigateToStudyPath }: Sessi
                             </h3>
                         </div>
                         <p className="text-xs text-muted-foreground mt-1">
-                            Curated tutorials and courses selected to fix your diagnosed gap in <span className="font-semibold text-foreground">{diagnosis.categoryTitle}</span>
+                            Targeted video tutorials and learning resources tailored specifically to your spoken interview answers in <span className="font-semibold text-foreground">{role}</span>.
                         </p>
                     </div>
 
@@ -199,7 +199,7 @@ export function SessionReport({ session, onClose, onNavigateToStudyPath }: Sessi
                 </div>
 
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                    {resources.map((res) => (
+                    {resources.map((res: any) => (
                         <a
                             key={res.id}
                             href={res.url}
@@ -207,12 +207,20 @@ export function SessionReport({ session, onClose, onNavigateToStudyPath }: Sessi
                             rel="noopener noreferrer"
                             className="group relative p-5 rounded-2xl bg-secondary/30 hover:bg-secondary/60 border border-border hover:border-blue-500/40 transition-all flex flex-col justify-between space-y-4"
                         >
-                            <div className="space-y-2.5">
-                                <div className="flex items-center justify-between gap-2">
-                                    <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[10px] font-bold bg-red-500/10 text-red-500 border border-red-500/20">
-                                        <Play className="w-2.5 h-2.5 fill-current" />
-                                        {res.platform}
-                                    </span>
+                            <div className="space-y-3">
+                                <div className="flex flex-wrap items-center justify-between gap-2">
+                                    <div className="flex items-center gap-1.5 flex-wrap">
+                                        <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[10px] font-bold bg-red-500/10 text-red-500 border border-red-500/20">
+                                            <Play className="w-2.5 h-2.5 fill-current" />
+                                            {res.platform}
+                                        </span>
+                                        {res.basedOnAnswer && (
+                                            <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[10px] font-black uppercase tracking-wider bg-blue-500/10 text-blue-600 dark:text-blue-400 border border-blue-500/25">
+                                                <Target className="w-2.5 h-2.5" />
+                                                Targeted to Your Answer
+                                            </span>
+                                        )}
+                                    </div>
                                     {res.duration && (
                                         <span className="text-[10px] text-muted-foreground font-medium">
                                             {res.duration}
@@ -223,6 +231,21 @@ export function SessionReport({ session, onClose, onNavigateToStudyPath }: Sessi
                                 <h4 className="text-sm font-bold text-foreground group-hover:text-blue-500 transition-colors line-clamp-2">
                                     {res.title}
                                 </h4>
+
+                                {res.basedOnAnswer && (
+                                    <div className="p-3 rounded-xl bg-blue-500/5 dark:bg-blue-500/10 border border-blue-500/20 space-y-1 text-left">
+                                        <div className="flex items-center gap-1.5 text-[10px] font-bold uppercase tracking-wider text-blue-600 dark:text-blue-400">
+                                            <Target className="w-3 h-3 shrink-0" />
+                                            <span>From Question:</span>
+                                        </div>
+                                        <p className="text-xs font-semibold text-foreground/90 line-clamp-1 italic">
+                                            "{res.basedOnAnswer.question}"
+                                        </p>
+                                        <p className="text-[11px] text-muted-foreground leading-snug">
+                                            💡 {res.basedOnAnswer.reason}
+                                        </p>
+                                    </div>
+                                )}
 
                                 <p className="text-xs text-muted-foreground leading-relaxed line-clamp-2">
                                     {res.description}

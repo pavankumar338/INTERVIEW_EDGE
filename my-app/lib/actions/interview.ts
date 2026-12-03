@@ -4,7 +4,8 @@ import { generateText, generateObject } from "ai";
 import { createGoogleGenerativeAI } from "@ai-sdk/google";
 import { createClient } from "@/lib/supabase/server";
 import { z } from "zod";
-import { getRecommendedResources } from "@/lib/data/recommended-resources";
+import { getRecommendedResources, RecommendedResource } from "@/lib/data/recommended-resources";
+import { searchYouTubeVideos } from "@/lib/services/youtube-search";
 
 const google = createGoogleGenerativeAI({
     apiKey: process.env.GOOGLE_GENERATIVE_AI_API_KEY,
@@ -49,6 +50,12 @@ const EvaluationSchema = z.object({
     strengths: z.array(z.string()).describe("3-5 clear strengths exhibited by the candidate"),
     weak_areas: z.array(z.string()).describe("3-5 prioritized areas for improvement"),
     recommendations: z.array(z.string()).describe("3-5 actionable study and preparation steps"),
+    suggested_video_topics: z.array(z.object({
+        topic: z.string().describe("Specific concept or technique where the candidate's answer was weak or incomplete"),
+        targetQuestion: z.string().describe("The exact interview question where this gap appeared"),
+        reason: z.string().describe("Direct explanation of what the candidate answered incorrectly or omitted"),
+        searchQuery: z.string().describe("Precise YouTube search query to find the best tutorial on this specific concept")
+    })).describe("3-4 targeted video learning topics derived directly from the candidate's actual answers"),
     summary: z.string().describe("Comprehensive executive summary of the candidate's performance"),
 });
 
@@ -272,6 +279,15 @@ export async function endInterviewSession(sessionId: string, finalHistory: any[]
             - strengths: 3-5 distinct, concrete positive highlights.
             - weak_areas: 3-5 prioritized, specific growth areas.
             - recommendations: 3-5 high-leverage preparation steps for upcoming real interviews.
+            
+            ANSWER-SPECIFIC VIDEO TOPICS (suggested_video_topics):
+            - Analyze the candidate's ACTUAL SPOKEN RESPONSES to find where they struggled, gave incomplete answers, or lost points.
+            - For each question where the candidate lost points or gave an imperfect answer:
+              * topic: The exact skill/concept (e.g. "React Re-render Optimization", "Postgres Indexing & Query Execution", "STAR Framework Conflict Resolution").
+              * targetQuestion: The interviewer question where this occurred.
+              * reason: Specific explanation of what was lacking or missing in the candidate's answer.
+              * searchQuery: An actionable, high-quality YouTube search query (e.g. "React performance optimization useMemo useCallback interview tutorial").
+            - Provide 3-4 topics derived directly from the candidate's answers.
             - summary: 2-3 paragraph thorough mentor-level executive summary.`,
             prompt: `Here is the full interview transcript to analyze:\n\n${transcriptText}`,
         });
@@ -366,7 +382,58 @@ export async function endInterviewSession(sessionId: string, finalHistory: any[]
         }
     }
 
-    // Analyze candidate answers & metrics directly to diagnose weakness and select matching video resources
+    // 1. Fetch real, answer-based YouTube videos using SerpAPI based on candidate's actual answer gaps
+    let realAnswerVideos: RecommendedResource[] = [];
+    const videoTopics = evaluation.suggested_video_topics;
+
+    if (Array.isArray(videoTopics) && videoTopics.length > 0) {
+        try {
+            const videoPromises = videoTopics.slice(0, 4).map(async (vt: any, idx: number) => {
+                const query = vt.searchQuery || `${vt.topic} ${session?.role || "interview"} tutorial`;
+                const searchResults = await searchYouTubeVideos(query, 1);
+                const firstVideo = searchResults[0];
+
+                if (firstVideo && firstVideo.url) {
+                    return {
+                        id: `yt-real-${idx}-${encodeURIComponent(firstVideo.url)}`,
+                        title: firstVideo.title,
+                        platform: firstVideo.channel ? `YouTube (${firstVideo.channel})` : "YouTube",
+                        type: "video" as const,
+                        url: firstVideo.url,
+                        topic: vt.topic,
+                        description: `${vt.reason}${firstVideo.description ? ` • ${firstVideo.description.slice(0, 120)}...` : ""}`,
+                        duration: firstVideo.duration || "Video Tutorial",
+                        thumbnail: firstVideo.thumbnail,
+                        basedOnAnswer: {
+                            question: vt.targetQuestion,
+                            reason: vt.reason,
+                        }
+                    };
+                } else {
+                    return {
+                        id: `yt-query-${idx}-${encodeURIComponent(vt.topic)}`,
+                        title: `${vt.topic}: Masterclass & Interview Tutorial`,
+                        platform: "YouTube (Targeted Search)",
+                        type: "video" as const,
+                        url: `https://www.youtube.com/results?search_query=${encodeURIComponent(query)}`,
+                        topic: vt.topic,
+                        description: vt.reason,
+                        duration: "Top Video Tutorial",
+                        basedOnAnswer: {
+                            question: vt.targetQuestion,
+                            reason: vt.reason,
+                        }
+                    };
+                }
+            });
+
+            realAnswerVideos = (await Promise.all(videoPromises)).filter(Boolean) as RecommendedResource[];
+        } catch (videoErr) {
+            console.warn("[Interview Session] SerpAPI YouTube fetch failed, falling back:", videoErr);
+        }
+    }
+
+    // 2. Also run getRecommendedResources for performance diagnosis & fallback
     const { diagnosis, resources } = getRecommendedResources({
         role: session?.role || "Candidate",
         industry: session?.industry || "General",
@@ -374,8 +441,10 @@ export async function endInterviewSession(sessionId: string, finalHistory: any[]
         feedback: evaluation,
         chat_history: cleanedHistory,
     });
+
     evaluation.diagnosis = diagnosis;
-    evaluation.recommended_resources = resources;
+    // Prefer the real answer-based videos fetched from YouTube!
+    evaluation.recommended_resources = realAnswerVideos.length > 0 ? realAnswerVideos : resources;
 
     const { error: updateError } = await supabase
         .from("interview_sessions")
@@ -405,12 +474,59 @@ export async function analyzeAndSaveSessionResources(sessionId: string) {
 
     if (error || !session) throw new Error("Session not found");
 
+    const qaAnalysis: any[] = Array.isArray(session?.feedback?.qa_analysis) ? session.feedback.qa_analysis : [];
+    let realAnswerVideos: RecommendedResource[] = [];
+
+    // If QA analysis exists, search SerpAPI for real videos for each weak answer
+    if (qaAnalysis.length > 0) {
+        const weakQAs = qaAnalysis.filter((q: any) => 
+            (typeof q.score === "number" && q.score < 8) || 
+            q.status === "needs_improvement" || 
+            q.status === "poor"
+        );
+        const targetQAs = weakQAs.length > 0 ? weakQAs : qaAnalysis.slice(0, 3);
+
+        const videoPromises = targetQAs.slice(0, 4).map(async (item: any, idx: number) => {
+            const cleanTopic = (item.videoSearchTopic || item.question || "")
+                .replace(/^(can you explain|what is|how do you|tell me about|explain|describe|what are)\s+/i, "")
+                .replace(/[?.,!]/g, "")
+                .trim();
+            const role = session.role || "Software Engineer";
+            const query = `${cleanTopic} ${role} interview tutorial`;
+            const searchResults = await searchYouTubeVideos(query, 1);
+            const firstVideo = searchResults[0];
+            const reason = item.improvement || item.feedback || `Targeted practice to strengthen your answer for: "${item.question}".`;
+
+            if (firstVideo && firstVideo.url) {
+                return {
+                    id: `yt-ans-${idx}-${encodeURIComponent(firstVideo.url)}`,
+                    title: firstVideo.title,
+                    platform: firstVideo.channel ? `YouTube (${firstVideo.channel})` : "YouTube",
+                    type: "video" as const,
+                    url: firstVideo.url,
+                    topic: cleanTopic || "Interview Concept",
+                    description: `${reason}${firstVideo.description ? ` • ${firstVideo.description.slice(0, 120)}...` : ""}`,
+                    duration: firstVideo.duration || "Video Tutorial",
+                    thumbnail: firstVideo.thumbnail,
+                    basedOnAnswer: {
+                        question: item.question,
+                        candidateAnswer: item.answer,
+                        reason: reason,
+                    }
+                };
+            }
+            return null;
+        });
+
+        realAnswerVideos = (await Promise.all(videoPromises)).filter(Boolean) as RecommendedResource[];
+    }
+
     const { diagnosis, resources } = getRecommendedResources(session);
 
     const updatedFeedback = {
         ...(session.feedback || {}),
         diagnosis,
-        recommended_resources: resources,
+        recommended_resources: realAnswerVideos.length > 0 ? realAnswerVideos : resources,
     };
 
     const { error: updateError } = await supabase
@@ -427,7 +543,7 @@ export async function analyzeAndSaveSessionResources(sessionId: string) {
 
     return {
         diagnosis,
-        resources,
+        resources: updatedFeedback.recommended_resources,
         session: { ...session, feedback: updatedFeedback },
     };
 }

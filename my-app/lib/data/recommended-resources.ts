@@ -8,6 +8,12 @@ export interface RecommendedResource {
     description: string;
     duration?: string;
     thumbnailColor?: string;
+    thumbnail?: string;
+    basedOnAnswer?: {
+        question: string;
+        candidateAnswer?: string;
+        reason: string;
+    };
 }
 
 export interface PerformanceDiagnosis {
@@ -384,12 +390,61 @@ export function getRecommendedResources(
     const industry = (session?.industry || session?.feedback?.industry || "").toLowerCase();
     const weakAreas: string[] = session?.feedback?.weak_areas || [];
 
+    // 1. If session already has stored answer-based recommendations in DB, use them!
+    const stored = session?.feedback?.recommended_resources;
+    if (Array.isArray(stored) && stored.length > 0) {
+        return {
+            diagnosis,
+            resources: stored
+        };
+    }
+
     const resources: RecommendedResource[] = [];
 
-    // 1. If primary weakness is COMMUNICATION, recommend communication mastery regardless of role!
+    // 2. Extract DYNAMIC resources directly from the candidate's actual answers (qa_analysis)
+    const qaAnalysis: any[] = Array.isArray(session?.feedback?.qa_analysis) ? session.feedback.qa_analysis : [];
+    if (qaAnalysis.length > 0) {
+        // Find questions where the candidate lost points or received constructive feedback
+        const weakQAs = qaAnalysis.filter((q: any) => 
+            (typeof q.score === "number" && q.score < 8) || 
+            q.status === "needs_improvement" || 
+            q.status === "poor"
+        );
+
+        const targetQAs = weakQAs.length > 0 ? weakQAs : qaAnalysis.slice(0, 3);
+
+        for (let i = 0; i < targetQAs.length && resources.length < 4; i++) {
+            const item = targetQAs[i];
+            const cleanTopic = (item.videoSearchTopic || item.question || "")
+                .replace(/^(can you explain|what is|how do you|tell me about|explain|describe|what are)\s+/i, "")
+                .replace(/[?.,!]/g, "")
+                .trim();
+
+            const roleContext = session?.role || "Software Engineer";
+            const searchQuery = `${cleanTopic} ${roleContext} interview tutorial`;
+            const reason = item.improvement || item.feedback || `Targeted practice to strengthen your answer for: "${item.question}".`;
+
+            resources.push({
+                id: `ans-res-${i}-${encodeURIComponent(cleanTopic || "topic")}`,
+                title: `${cleanTopic || roleContext}: Video Tutorial & Interview Masterclass`,
+                platform: "YouTube (Targeted for Your Answer)",
+                type: "video",
+                url: `https://www.youtube.com/results?search_query=${encodeURIComponent(searchQuery)}`,
+                topic: cleanTopic || "Interview Concept",
+                description: reason,
+                duration: "Top Video Tutorial",
+                basedOnAnswer: {
+                    question: item.question,
+                    candidateAnswer: item.answer,
+                    reason: reason,
+                }
+            });
+        }
+    }
+
+    // 3. If primary weakness is COMMUNICATION, recommend communication mastery!
     if (diagnosis.primaryWeakness === "communication") {
         resources.push(...TOPIC_RESOURCE_MAP["communication"]);
-        // Add 1 role-specific interview walkthrough
         if (role.includes("front") || role.includes("react")) {
             resources.push(TOPIC_RESOURCE_MAP["frontend"][0]);
         } else if (role.includes("back") || role.includes("api")) {
@@ -398,17 +453,17 @@ export function getRecommendedResources(
             resources.push(TOPIC_RESOURCE_MAP["qa"][0]);
         }
     }
-    // 2. If primary weakness is PROBLEM SOLVING, recommend problem-solving & analytical frameworks!
+    // 4. If primary weakness is PROBLEM SOLVING, recommend problem-solving & analytical frameworks!
     else if (diagnosis.primaryWeakness === "problem-solving") {
         resources.push(...TOPIC_RESOURCE_MAP["problem-solving"]);
-        resources.push(TOPIC_RESOURCE_MAP["communication"][1]); // How to think out loud
+        resources.push(TOPIC_RESOURCE_MAP["communication"][1]);
     }
-    // 3. If primary weakness is STRUCTURE, recommend answer structuring & PREP method!
+    // 5. If primary weakness is STRUCTURE, recommend answer structuring & PREP method!
     else if (diagnosis.primaryWeakness === "structure") {
         resources.push(...TOPIC_RESOURCE_MAP["structure"]);
-        resources.push(TOPIC_RESOURCE_MAP["communication"][0]); // STAR method
+        resources.push(TOPIC_RESOURCE_MAP["communication"][0]);
     }
-    // 4. If primary weakness is TECHNICAL, map to their EXACT role domain (NOT System Design)!
+    // 6. If primary weakness is TECHNICAL, map to their EXACT role domain (NOT System Design)!
     else {
         if (role.includes("front") || role.includes("react") || role.includes("web") || role.includes("ui")) {
             resources.push(...TOPIC_RESOURCE_MAP["frontend"]);
@@ -429,14 +484,13 @@ export function getRecommendedResources(
         } else if (role.includes("back") || role.includes("node") || role.includes("python") || role.includes("java") || role.includes("api") || role.includes("database")) {
             resources.push(...TOPIC_RESOURCE_MAP["backend"]);
         } else {
-            // General software engineering technical fallback
             resources.push(TOPIC_RESOURCE_MAP["backend"][0]);
             resources.push(TOPIC_RESOURCE_MAP["frontend"][0]);
             resources.push(TOPIC_RESOURCE_MAP["problem-solving"][0]);
         }
     }
 
-    // Add 1-2 dynamic YouTube search cards for any specific technical weak points detected
+    // Add dynamic YouTube search cards for any specific technical weak points detected
     for (const weak of weakAreas.slice(0, 2)) {
         if (weak && !weak.toLowerCase().includes("microphone") && !weak.toLowerCase().includes("connectivity")) {
             const cleanTopic = weak.replace(/[•\-_]/g, "").trim();
